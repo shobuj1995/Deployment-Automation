@@ -1,0 +1,83 @@
+name: Stage CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - deployment-stage
+
+# ---------------- GLOBAL VARIABLES ----------------
+env:
+  APP_NAME: "deployment-automation-test-image"
+  CONTAINER_NAME: "deployment-automation-test-container"
+  DOCKER_PATH: "/tmp/dockerfile"   # adjust if needed
+  PORT: "5000"
+
+  # IMAGE_TAG: "${{ github.run_number }}"
+
+jobs:
+
+# ---------------- BUILD STAGE ----------------
+  build_and_push_backend:
+    name: Build Backend
+    runs-on: self-hosted # both labels must match the runner's labels
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Prepare Docker Context
+        run: |
+          echo "Preparing build context..."
+          cp -a $DOCKER_PATH/Dockerfile . || true
+
+      - name: Build Docker Image
+        run: |
+          IMAGE="${{ secrets.DOCKER_USERNAME }}/${APP_NAME}:${{ github.run_number }}"
+          docker build -t "$IMAGE" .
+
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
+      
+      - name: Push Docker Image
+        run: |
+          IMAGE="${{ secrets.DOCKER_USERNAME }}/${APP_NAME}:${{ github.run_number }}"
+          docker push "$IMAGE"
+          docker rmi "$IMAGE"
+
+
+# ---------------- DEPLOY STAGE ----------------
+  deploy_backend:
+    name: Deploy Backend
+    runs-on: self-hosted
+    needs: build_and_push_backend
+
+    steps:
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
+
+      - name: Deploy Container
+        run: |
+          set -e
+
+          IMAGE="${{ secrets.DOCKER_USERNAME }}/${APP_NAME}:${{ github.run_number }}"
+
+          echo "Using image: $IMAGE"
+
+          echo "Pulling latest image..."
+          docker pull "$IMAGE" || exit 1
+
+          echo "Stopping old container..."
+          docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+          echo "Starting new container..."
+          docker run -d \
+            -p ${PORT}:5000 \
+            --name "$CONTAINER_NAME" \
+            --restart always \
+            "$IMAGE"
+
+          echo "Deployment Successful"
